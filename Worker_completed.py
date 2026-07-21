@@ -6,12 +6,12 @@ import logging
 logging.basicConfig(level=logging.DEBUG)
 logger = logging.getLogger(__name__)
 
-from langchain_core.prompts import PromptTemplate  # Updated import per deprecation notice
-from langchain.chains import RetrievalQA
-from langchain_community.embeddings import HuggingFaceInstructEmbeddings  # New import path
-from langchain_community.document_loaders import PyPDFLoader  # New import path
-from langchain.text_splitter import RecursiveCharacterTextSplitter
-from langchain_community.vectorstores import Chroma  # New import path
+from langchain_core.prompts import PromptTemplate
+from langchain.chains.retrieval_qa.base import RetrievalQA
+from langchain_community.embeddings import HuggingFaceEmbeddings  # Updated: Instruct ki jagah standard HuggingFaceEmbeddings
+from langchain_community.document_loaders import PyPDFLoader
+from langchain_text_splitters import RecursiveCharacterTextSplitter  # Updated: Modern splitters import
+from langchain_community.vectorstores import Chroma
 from langchain_ibm import WatsonxLLM
 
 # Check for GPU availability and set the appropriate device for computation.
@@ -34,15 +34,12 @@ def init_llm():
     WATSONX_URL = "https://us-south.ml.cloud.ibm.com"
     PROJECT_ID = "skills-network"
 
-    # Use the same parameters as before:
-    #   MAX_NEW_TOKENS: 256, TEMPERATURE: 0.1
     model_parameters = {
-        # "decoding_method": "greedy",
         "max_new_tokens": 256,
         "temperature": 0.1,
     }
 
-    # Initialize Llama LLM using the updated WatsonxLLM API
+    # Initialize Llama LLM using WatsonxLLM API
     llm_hub = WatsonxLLM(
         model_id=MODEL_ID,
         url=WATSONX_URL,
@@ -51,16 +48,8 @@ def init_llm():
     )
     logger.debug("WatsonxLLM initialized: %s", llm_hub)
 
-    # Initialize embeddings using a pre-trained model to represent the text data.
-    ### --> if you are using huggingFace API:
-    # Set up the environment variable for HuggingFace and initialize the desired model, and load the model into the HuggingFaceHub
-    # dont forget to remove llm_hub for watsonX
-
-    # os.environ["HUGGINGFACEHUB_API_TOKEN"] = "YOUR API KEY"
-    # model_id = "tiiuae/falcon-7b-instruct"
-    #llm_hub = HuggingFaceHub(repo_id=model_id, model_kwargs={"temperature": 0.1, "max_new_tokens": 600, "max_length": 600})
-    
-    embeddings = HuggingFaceInstructEmbeddings(
+    # Fixed: HuggingFaceInstructEmbeddings ki jagah HuggingFaceEmbeddings use kiya hai
+    embeddings = HuggingFaceEmbeddings(
         model_name="sentence-transformers/all-MiniLM-L6-v2", 
         model_kwargs={"device": DEVICE}
     )
@@ -71,7 +60,6 @@ def process_document(document_path):
     global conversation_retrieval_chain
 
     logger.info("Loading document from path: %s", document_path)
-    # Load the document
     loader = PyPDFLoader(document_path)
     documents = loader.load()
     logger.debug("Loaded %d document(s)", len(documents))
@@ -81,26 +69,24 @@ def process_document(document_path):
     texts = text_splitter.split_documents(documents)
     logger.debug("Document split into %d text chunks", len(texts))
 
-    # Create an embeddings database using Chroma from the split text chunks.
+    # Create vector store
     logger.info("Initializing Chroma vector store from documents...")
     db = Chroma.from_documents(texts, embedding=embeddings)
     logger.debug("Chroma vector store initialized.")
 
-    # Optional: Log available collections if accessible (this may be internal API)
     try:
-        collections = db._client.list_collections()  # _client is internal; adjust if needed
+        collections = db._client.list_collections()
         logger.debug("Available collections in Chroma: %s", collections)
     except Exception as e:
         logger.warning("Could not retrieve collections from Chroma: %s", e)
 
-    # Build the QA chain, which utilizes the LLM and retriever for answering questions. 
+    # Build QA Chain
     conversation_retrieval_chain = RetrievalQA.from_chain_type(
         llm=llm_hub,
         chain_type="stuff",
         retriever=db.as_retriever(search_type="mmr", search_kwargs={'k': 6, 'lambda_mult': 0.25}),
         return_source_documents=False,
         input_key="question"
-        # chain_type_kwargs={"prompt": prompt}  # if you are using a prompt template, uncomment this part
     )
     logger.info("RetrievalQA chain created successfully.")
 
@@ -110,19 +96,18 @@ def process_prompt(prompt):
     global chat_history
 
     logger.info("Processing prompt: %s", prompt)
-    # Query the model using the new .invoke() method
+    
+    # Query the model using .invoke()
     output = conversation_retrieval_chain.invoke({"question": prompt, "chat_history": chat_history})
     answer = output["result"]
     logger.debug("Model response: %s", answer)
 
-    # Update the chat history
+    # Update chat history
     chat_history.append((prompt, answer))
     logger.debug("Chat history updated. Total exchanges: %d", len(chat_history))
 
-    # Return the model's response
     return answer
 
 # Initialize the language model
 init_llm()
 logger.info("LLM and embeddings initialization complete.")
-
